@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vocalcite"
+version = "0.1.0"
+description = "Local desktop triage workbench for classifying vocal vs. instrumental audio tracks"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6",
+    "mutagen",
+    "onnxruntime",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+build = [
+    "pyinstaller>=6.0",
+]
+
+[project.scripts]
+vocalcite = "vocalcite.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
