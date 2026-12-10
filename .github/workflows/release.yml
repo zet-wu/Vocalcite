@@ -1,0 +1,271 @@
+name: Build and Release Vocalcite
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. v0.1.0 or 0.1.0)"
+        required: true
+        type: string
+      draft:
+        description: "Create as a draft release"
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark as a pre-release"
+        required: false
+        type: boolean
+        default: false
+      bundle_ffmpeg:
+        description: "Bundle ffmpeg binary inside release archives"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_draft: ${{ steps.meta.outputs.is_draft }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      bundle_ffmpeg: ${{ steps.meta.outputs.bundle_ffmpeg }}
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_BUNDLE_FFMPEG: ${{ inputs.bundle_ffmpeg }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_VERSION="$(echo "$INPUT_VERSION" | xargs)"
+            RAW_VERSION="${RAW_VERSION#v}"
+            TAG="v${RAW_VERSION}"
+            VERSION="${RAW_VERSION}"
+            IS_DRAFT="${INPUT_DRAFT:-true}"
+            IS_PRERELEASE="${INPUT_PRERELEASE:-false}"
+            BUNDLE_FFMPEG="${INPUT_BUNDLE_FFMPEG:-false}"
+          else
+            RAW_VERSION="${REF_NAME#v}"
+            TAG="v${RAW_VERSION}"
+            VERSION="${RAW_VERSION}"
+            IS_DRAFT="false"
+            if [[ "$VERSION" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+            BUNDLE_FFMPEG="false"
+          fi
+
+          if [ -z "$VERSION" ]; then
+            echo "Resolved release version must not be empty." >&2
+            exit 1
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "is_draft=$IS_DRAFT"
+            echo "is_prerelease=$IS_PRERELEASE"
+            echo "bundle_ffmpeg=$BUNDLE_FFMPEG"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            arch: x86_64
+            archive_ext: zip
+          - os: windows-11-arm
+            platform: windows
+            arch: arm64
+            archive_ext: zip
+          - os: ubuntu-24.04
+            platform: linux
+            arch: x86_64
+            archive_ext: tar.gz
+          - os: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+            archive_ext: tar.gz
+          - os: macos-15-intel
+            platform: macos
+            arch: x86_64
+            archive_ext: zip
+          - os: macos-15
+            platform: macos
+            arch: arm64
+            archive_ext: zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          BUNDLE_FFMPEG: ${{ needs.prepare.outputs.bundle_ffmpeg }}
+        run: |
+          sudo apt-get update
+          PKGS=(
+            libegl1
+            libgl1
+            libxkbcommon-x11-0
+            libdbus-1-3
+            libxcb-cursor0
+            libxcb-xinerama0
+            libpulse0
+          )
+          if [ "$BUNDLE_FFMPEG" = "true" ]; then
+            PKGS+=(ffmpeg)
+          fi
+          sudo apt-get install -y --no-install-recommends "${PKGS[@]}"
+
+      - name: Install ffmpeg on macOS
+        if: matrix.platform == 'macos' && needs.prepare.outputs.bundle_ffmpeg == 'true'
+        shell: bash
+        run: brew install ffmpeg
+
+      - name: Install ffmpeg on Windows
+        if: matrix.platform == 'windows' && needs.prepare.outputs.bundle_ffmpeg == 'true'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            $installed = $false
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install ffmpeg -y --no-progress
+              if ($LASTEXITCODE -eq 0) {
+                $installed = $true
+              }
+            }
+            if (-not $installed -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+              winget install --id Gyan.FFmpeg --exact --silent --accept-package-agreements --accept-source-agreements
+              if ($LASTEXITCODE -eq 0) {
+                $installed = $true
+              }
+            }
+            $candidateDirs = @(
+              "$env:ChocolateyInstall\bin",
+              "$env:LOCALAPPDATA\Microsoft\WinGet\Links"
+            )
+            $wingetPkgRoot = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages"
+            if (Test-Path $wingetPkgRoot) {
+              $foundExe = Get-ChildItem -Path $wingetPkgRoot -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($foundExe) {
+                $candidateDirs += $foundExe.DirectoryName
+              }
+            }
+            foreach ($dir in $candidateDirs) {
+              if ($dir -and (Test-Path (Join-Path $dir "ffmpeg.exe"))) {
+                $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                $env:Path = "$dir;$env:Path"
+                break
+              }
+            }
+            if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+              throw "Failed to install or locate ffmpeg on Windows (${{ matrix.arch }}). Consider building with bundle_ffmpeg=false or providing an arm64-compatible ffmpeg source."
+            }
+          }
+
+      - name: Install Python build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[build]"
+
+      - name: Ensure Silero VAD model exists
+        run: |
+          python -c "from pathlib import Path; import subprocess, sys; p = Path('assets/models/silero_vad.onnx'); p.is_file() and p.stat().st_size > 0 or subprocess.run([sys.executable, 'scripts/download_vad_model.py'], check=True)"
+
+      - name: Build application
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUNDLE_FFMPEG: ${{ needs.prepare.outputs.bundle_ffmpeg }}
+        run: |
+          ARGS=(--onedir --clean --version "$VERSION")
+          if [ "$BUNDLE_FFMPEG" = "true" ]; then
+            ARGS+=(--bundle-ffmpeg)
+          fi
+          python scripts/build_app.py "${ARGS[@]}"
+
+      - name: Package Windows archive
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $archive = "release-assets/Vocalcite-${{ needs.prepare.outputs.version }}-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.archive_ext }}"
+          Compress-Archive -Path dist/Vocalcite -DestinationPath $archive -Force
+
+      - name: Package Linux archive
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          tar -czf "release-assets/Vocalcite-${{ needs.prepare.outputs.version }}-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.archive_ext }}" -C dist Vocalcite
+
+      - name: Package macOS archive
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          ditto -c -k --sequesterRsrc --keepParent dist/Vocalcite.app "release-assets/Vocalcite-${{ needs.prepare.outputs.version }}-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.archive_ext }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vocalcite-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        working-directory: release-assets
+        run: |
+          rm -f SHA256SUMS.txt
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Vocalcite ${{ needs.prepare.outputs.tag }}
+          draft: ${{ needs.prepare.outputs.is_draft == 'true' }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-assets/*

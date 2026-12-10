@@ -26,7 +26,12 @@ def _bundle_ffmpeg(target_dir: Path) -> Path:
     return dst
 
 
-def build_app(onefile: bool = False, bundle_ffmpeg: bool = False, clean: bool = False) -> Path:
+def build_app(
+    onefile: bool = False,
+    bundle_ffmpeg: bool = False,
+    clean: bool = False,
+    version: str = "",
+) -> Path:
     if not MODEL_PATH.is_file():
         raise FileNotFoundError(
             f"Silero VAD model not found at {MODEL_PATH}. "
@@ -43,6 +48,8 @@ def build_app(onefile: bool = False, bundle_ffmpeg: bool = False, clean: bool = 
 
     env = os.environ.copy()
     env["VOCALCITE_ONEFILE"] = "1" if onefile else "0"
+    if version.strip():
+        env["VOCALCITE_VERSION"] = version.strip()
 
     cmd = [
         sys.executable,
@@ -57,7 +64,12 @@ def build_app(onefile: bool = False, bundle_ffmpeg: bool = False, clean: bool = 
     subprocess.run(cmd, cwd=str(ROOT_DIR), env=env, check=True)
 
     exe_name = "Vocalcite.exe" if sys.platform == "win32" else "Vocalcite"
-    output_dir = DIST_DIR if onefile else (DIST_DIR / "Vocalcite")
+    if onefile:
+        output_dir = DIST_DIR
+    elif sys.platform == "darwin":
+        output_dir = DIST_DIR / "Vocalcite.app" / "Contents" / "MacOS"
+    else:
+        output_dir = DIST_DIR / "Vocalcite"
     output_exe = output_dir / exe_name
 
     if bundle_ffmpeg:
@@ -93,6 +105,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Clean PyInstaller cache and temporary files before building.",
     )
+    parser.add_argument(
+        "--version",
+        default="",
+        help="Optional release version passed to PyInstaller via VOCALCITE_VERSION.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -100,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             onefile=bool(args.onefile),
             bundle_ffmpeg=bool(args.bundle_ffmpeg),
             clean=bool(args.clean),
+            version=str(args.version),
         )
     except Exception as exc:
         print(f"Build failed: {exc}", file=sys.stderr)

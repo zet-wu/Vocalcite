@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
@@ -20,6 +21,8 @@ binaries = [*ort_binaries]
 hiddenimports = [*ort_hiddenimports]
 
 onefile = os.environ.get("VOCALCITE_ONEFILE", "0").strip() == "1"
+version = os.environ.get("VOCALCITE_VERSION", "0.1.0").strip().lstrip("v") or "0.1.0"
+use_upx = sys.platform != "darwin"
 
 a = Analysis(
     [str(ENTRY_SCRIPT)],
@@ -47,7 +50,7 @@ if onefile:
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
-        upx=True,
+        upx=use_upx,
         upx_exclude=[],
         runtime_tmpdir=None,
         console=False,
@@ -67,7 +70,7 @@ else:
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
-        upx=True,
+        upx=use_upx,
         console=False,
         disable_windowed_traceback=False,
         argv_emulation=False,
@@ -80,7 +83,21 @@ else:
         a.binaries,
         a.datas,
         strip=False,
-        upx=True,
+        upx=use_upx,
         upx_exclude=[],
         name="Vocalcite",
     )
+    if sys.platform == "darwin":
+        app = BUNDLE(
+            coll,
+            name="Vocalcite.app",
+            icon=None,
+            bundle_identifier="io.github.vocalcite.app",
+            info_plist={
+                "CFBundleName": "Vocalcite",
+                "CFBundleDisplayName": "Vocalcite",
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": version,
+                "NSHighResolutionCapable": True,
+            },
+        )
