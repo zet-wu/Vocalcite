@@ -10,8 +10,6 @@ requires-python = ">=3.10"
 dependencies = [
     "PySide6",
     "mutagen",
-    "onnxruntime",
-    "numpy",
 ]
 
 [project.optional-dependencies]

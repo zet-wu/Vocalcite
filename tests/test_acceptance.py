@@ -24,7 +24,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from vocalcite.models.settings import AppSettings
-from vocalcite.models.table_model import COL_DURATION, COL_VAD_SCORE, TRACK_ROLE
+from vocalcite.models.table_model import COL_DURATION, TRACK_ROLE
 from vocalcite.models.track import BucketType, TagSource, TrackItem
 from vocalcite.services.import_worker import ImportSummary
 from vocalcite.services.player import PlayerService, compute_start_position_ms
@@ -98,28 +98,6 @@ def _generate_audio_file(
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     subprocess.run(cmd, check=True, creationflags=creationflags)
     return dest
-
-
-def _generate_tts_wav(out_path: Path, text: str) -> bool:
-    if sys.platform != "win32":
-        return False
-    ps_script = (
-        "Add-Type -AssemblyName System.Speech; "
-        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        f"$s.SetOutputToWaveFile('{str(out_path)}'); "
-        f"$s.Speak('{text}'); "
-        "$s.Dispose()"
-    )
-    try:
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_script],
-            check=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-            timeout=20,
-        )
-        return out_path.is_file() and out_path.stat().st_size > 0
-    except Exception:
-        return False
 
 
 def _seed_tags(
@@ -208,8 +186,6 @@ def _make_track(
     name: str,
     *,
     duration_sec: float = 100.0,
-    vad_score: Optional[float] = None,
-    vad_status: str = "idle",
     bucket: BucketType = BucketType.UNCLASSIFIED,
     source: TagSource = TagSource.NONE,
     original_vocal_type: Optional[str] = None,
@@ -223,13 +199,11 @@ def _make_track(
         original_vocal_type=original_vocal_type,
         current_bucket=bucket,
         source=source,
-        vad_score=vad_score,
-        vad_status=vad_status,
     )
 
 
 class TestAcceptanceChecklist:
-    """End-to-end acceptance tests covering all 6 items in Section 9."""
+    """End-to-end acceptance tests covering import, bucketing, triage, playback, and tag saving."""
 
     def test_1_import_all_six_formats_bucketing_and_deduplication(
         self, qapp: QApplication, tmp_path: Path
@@ -332,8 +306,6 @@ class TestAcceptanceChecklist:
                         tmp_path,
                         f"{prefix}_long.mp3",
                         duration_sec=100.0,
-                        vad_score=0.09,
-                        vad_status="done",
                         bucket=bucket,
                         source=source,
                         original_vocal_type=orig,
@@ -342,8 +314,6 @@ class TestAcceptanceChecklist:
                         tmp_path,
                         f"{prefix}_short.mp3",
                         duration_sec=9.0,
-                        vad_score=0.80,
-                        vad_status="done",
                         bucket=bucket,
                         source=source,
                         original_vocal_type=orig,
@@ -352,8 +322,6 @@ class TestAcceptanceChecklist:
                         tmp_path,
                         f"{prefix}_mid.mp3",
                         duration_sec=59.0,
-                        vad_score=0.30,
-                        vad_status="done",
                         bucket=bucket,
                         source=source,
                         original_vocal_type=orig,
@@ -375,17 +343,6 @@ class TestAcceptanceChecklist:
                     f"{prefix}_short.mp3",
                     f"{prefix}_mid.mp3",
                     f"{prefix}_long.mp3",
-                ]
-
-                pane.proxy.sort(COL_VAD_SCORE, Qt.SortOrder.AscendingOrder)
-                vad_order = [
-                    pane.proxy.index(r, 0).data(TRACK_ROLE).file_name
-                    for r in range(pane.proxy.rowCount())
-                ]
-                assert vad_order == [
-                    f"{prefix}_long.mp3",
-                    f"{prefix}_mid.mp3",
-                    f"{prefix}_short.mp3",
                 ]
 
             # Multi-select 2 rows in unclassified_pane and press 'V'
@@ -447,74 +404,7 @@ class TestAcceptanceChecklist:
             window.close()
             window.deleteLater()
 
-    def test_4_real_vad_scan_ui_toggle_thresholds_and_undo(
-        self, qapp: QApplication, tmp_path: Path
-    ) -> None:
-        silence_wav = _generate_audio_file(
-            tmp_path / "silence.wav", duration_sec=2.0, freq_hz=None
-        )
-        speech_wav = tmp_path / "speech.wav"
-        if not _generate_tts_wav(
-            speech_wav,
-            "Hello world, this is a vocal detection test for Vocalcite audio triage.",
-        ):
-            pytest.skip("Windows SpeechSynthesizer unavailable in this environment")
-
-        window = MainWindow(settings_store=tmp_path / "settings.ini")
-        try:
-            summary = _import_and_wait(window, [silence_wav, speech_wav])
-            assert summary.added == 2
-            assert window.unclassified_pane.model.rowCount() == 2
-            assert window.act_vad_scan.text() == "检测未定曲目 (VAD)"
-
-            assert window.vad_manager is not None
-            scan_done: list[bool] = []
-            window.vad_manager.scan_finished.connect(scan_done.append)
-
-            targets = window.unclassified_pane.model.tracks()
-            window._start_vad_for_tracks(targets)
-            assert window.act_vad_scan.text() == "停止检测"
-
-            _pump_until(lambda: len(scan_done) == 1, timeout_sec=30.0)
-            assert scan_done == [False]
-            assert window.act_vad_scan.text() == "检测未定曲目 (VAD)"
-
-            # Tracks remain in UNCLASSIFIED until user triggers threshold classification
-            assert window.unclassified_pane.model.rowCount() == 2
-            assert window.vocal_pane.model.rowCount() == 0
-            assert window.instrumental_pane.model.rowCount() == 0
-
-            by_name = {t.file_name: t for t in window.unclassified_pane.model.tracks()}
-            assert by_name["silence.wav"].vad_status == "done"
-            assert by_name["speech.wav"].vad_status == "done"
-            assert by_name["silence.wav"].vad_score is not None
-            assert by_name["speech.wav"].vad_score is not None
-            assert by_name["silence.wav"].vad_score <= window.settings.vad_instrumental_threshold
-            assert by_name["speech.wav"].vad_score >= window.settings.vad_vocal_threshold
-
-            moved = window.apply_thresholds()
-            assert moved == 2
-            assert window.unclassified_pane.model.rowCount() == 0
-            assert window.vocal_pane.model.rowCount() == 1
-            assert window.instrumental_pane.model.rowCount() == 1
-            assert window.vocal_pane.model.tracks()[0].file_name == "speech.wav"
-            assert window.vocal_pane.model.tracks()[0].is_dirty is True
-            assert window.instrumental_pane.model.tracks()[0].file_name == "silence.wav"
-            assert window.instrumental_pane.model.tracks()[0].is_dirty is True
-
-            window.undo_stack.undo()
-            assert window.unclassified_pane.model.rowCount() == 2
-            assert window.vocal_pane.model.rowCount() == 0
-            assert window.instrumental_pane.model.rowCount() == 0
-            assert all(t.is_dirty is False for t in window.all_tracks())
-        finally:
-            if window.vad_manager is not None and window.vad_manager.is_running():
-                window.vad_manager.cancel()
-                window.vad_manager.wait_for_done(5000)
-            window.player.stop()
-            window.deleteLater()
-
-    def test_5_player_start_position_and_windows_save_while_playing(
+    def test_4_player_start_position_and_windows_save_while_playing(
         self, qapp: QApplication, tmp_path: Path
     ) -> None:
         # Part A: PlayerService default start position & fallback when >= duration
@@ -592,7 +482,7 @@ class TestAcceptanceChecklist:
             window.player.stop()
             window.deleteLater()
 
-    def test_6_save_writes_deletes_clears_dirty_and_updates_mtime(
+    def test_5_save_writes_deletes_clears_dirty_and_updates_mtime(
         self, qapp: QApplication, tmp_path: Path
     ) -> None:
         add_path = _generate_audio_file(tmp_path / "add_tag.flac")

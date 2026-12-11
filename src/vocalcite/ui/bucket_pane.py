@@ -30,7 +30,6 @@ from vocalcite.models.table_model import (
     COL_SOURCE,
     COL_STATUS,
     COL_TITLE,
-    COL_VAD_SCORE,
     TRACK_PATHS_MIME,
     TRACK_ROLE,
     BucketTableModel,
@@ -164,7 +163,6 @@ class BucketPane(QWidget):
     move_tracks_requested = Signal(list, object)  # list[TrackItem], target BucketType
     tracks_dropped_paths = Signal(list, object)   # list[Path], target BucketType
     files_dropped = Signal(list)                  # list[Path]
-    vad_selected_requested = Signal(list)         # list[TrackItem]
     save_selected_requested = Signal(list)        # list[TrackItem]
     remove_selected_requested = Signal(list)      # list[TrackItem]
 
@@ -172,8 +170,6 @@ class BucketPane(QWidget):
         self,
         bucket_type: BucketType,
         title: str,
-        vocal_threshold: float = 0.25,
-        instrumental_threshold: float = 0.05,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -182,8 +178,6 @@ class BucketPane(QWidget):
 
         self.model = BucketTableModel(
             bucket_type=bucket_type,
-            vocal_threshold=vocal_threshold,
-            instrumental_threshold=instrumental_threshold,
             parent=self,
         )
         self.proxy = TrackSortFilterProxyModel(self)
@@ -241,7 +235,6 @@ class BucketPane(QWidget):
         header.setSectionResizeMode(COL_ALBUM, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(COL_LANGUAGE, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(COL_DURATION, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(COL_VAD_SCORE, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(COL_SOURCE, QHeaderView.ResizeMode.ResizeToContents)
 
         self.table_view.setColumnWidth(COL_FILE_NAME, 200)
@@ -342,11 +335,6 @@ class BucketPane(QWidget):
         menu.addAction(act_unclass)
 
         menu.addSeparator()
-
-        act_vad = QAction("仅对选中曲目运行 VAD 检测", menu)
-        act_vad.setEnabled(bool(tracks))
-        act_vad.triggered.connect(lambda: self.vad_selected_requested.emit(tracks))
-        menu.addAction(act_vad)
 
         dirty_selected = [t for t in tracks if t.is_dirty]
         act_save = QAction(f"仅保存选中曲目 ({len(dirty_selected)})", menu)

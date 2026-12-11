@@ -3,8 +3,8 @@
 **Vocalcite** 是一个轻量级跨平台本地桌面工具（PySide6 / Qt 6），作为 **MusicBrainz Picard 3.0.5** 与本地播放器 **Musicovite** 之间的人声 / 纯音乐（Vocal / Instrumental）分拣工作台。
 
 > **核心特性 / Core Highlights**
-> - **Picard 式暂存工作流**：导入、拖拽、快捷键移动与阈值归类均先在内存中暂存并标为「待保存」，仅在显式点击保存（`Ctrl+S`）时写回磁盘。
-> - **零 PyTorch 重依赖**：基于 `onnxruntime` + Silero VAD v5 ONNX 模型与系统 `ffmpeg` CLI 进行本地人声占比检测，无需安装 `torch`。
+> - **Picard 式暂存工作流**：导入、拖拽与快捷键移动均先在内存中暂存并标为「待保存」，仅在显式点击保存（`Ctrl+S`）时写回磁盘。
+> - **轻量零外部工具依赖**：仅依赖 `PySide6` 与 `mutagen`，内置 Qt 6 音频播放（支持自定义按秒/按百分比起播位置与点击/拖拽进度条跳转），无需安装 `ffmpeg` 或推理引擎。
 > - **下游增量缓存友好**：写入标签后保留系统更新后的文件 `mtime`，确保 Musicovite 等播放器可自动识别文件变更。
 
 ---
@@ -37,8 +37,7 @@
 ## 运行环境要求 / Prerequisites
 
 - **Python 3.10+**
-- **系统 `ffmpeg` CLI**：需可在 `PATH` 中找到，或在应用「设置」中手动指定 `ffmpeg` 可执行文件路径（仅运行 VAD 检测时需要；导入、试听与标签保存不依赖 `ffmpeg`）
-- **无需 PyTorch**（核心依赖：`PySide6`、`mutagen`、`onnxruntime`、`numpy`）
+- 核心依赖：`PySide6`、`mutagen`（无需外部 `ffmpeg`）
 
 ---
 
@@ -55,12 +54,6 @@ pip install -e ".[dev]"
 vocalcite
 # 或
 python -m vocalcite.app
-```
-
-仓库已内置 `assets/models/silero_vad.onnx`。若需重新下载 Silero VAD v5 ONNX 模型，可运行：
-
-```bash
-python scripts/download_vad_model.py --force
 ```
 
 ---
@@ -93,7 +86,7 @@ pytest -v
 
 ## 构建独立桌面应用 / Building Standalone App
 
-安装打包依赖后即可使用 PyInstaller 构建独立桌面应用（内置 `silero_vad.onnx` 与 `onnxruntime`）：
+安装打包依赖后即可使用 PyInstaller 构建独立桌面应用：
 
 ```bash
 pip install -e ".[build]"
@@ -103,7 +96,4 @@ python scripts/build_app.py
 
 # 单文件版（dist/Vocalcite.exe 或 dist/Vocalcite）
 python scripts/build_app.py --onefile
-
-# 可选：将系统 PATH 中的 ffmpeg 一并复制到输出目录，实现完全开箱即用
-python scripts/build_app.py --bundle-ffmpeg
 ```

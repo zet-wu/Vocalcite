@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Optional, Sequence
 
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut, QUndoStack
@@ -26,7 +25,6 @@ from vocalcite.commands.undo_commands import (
     ClearTracksCommand,
     MoveTracksCommand,
     RemoveTracksCommand,
-    TrackMoveEntry,
 )
 from vocalcite.models.settings import AppSettings
 from vocalcite.models.track import BucketType, TagSource, TrackItem
@@ -36,33 +34,6 @@ from vocalcite.services.tag_io import SUPPORTED_EXTENSIONS, write_vocal_type
 from vocalcite.ui.bucket_pane import BucketPane
 from vocalcite.ui.player_bar import PlayerBar
 from vocalcite.ui.settings_dialog import SettingsDialog
-
-
-def _resolve_ffmpeg_path(configured_path: str) -> Optional[str]:
-    try:
-        from vocalcite.services.audio_decoder import resolve_ffmpeg
-
-        return resolve_ffmpeg(configured_path)
-    except ImportError:
-        cleaned = configured_path.strip()
-        if cleaned:
-            found = shutil.which(cleaned)
-            if found:
-                return found
-            p = Path(cleaned)
-            if p.is_file():
-                return str(p.resolve())
-            return None
-        return shutil.which("ffmpeg")
-
-
-def _create_vad_manager(parent: QObject) -> Optional[Any]:
-    try:
-        from vocalcite.services.vad_worker import VadScanManager
-
-        return VadScanManager(parent=parent)
-    except ImportError:
-        return None
 
 
 class MainWindow(QMainWindow):
@@ -85,7 +56,6 @@ class MainWindow(QMainWindow):
         self.undo_stack = QUndoStack(self)
         self.player = PlayerService(initial_volume=self.settings.playback_volume, parent=self)
         self.import_manager = ImportManager(parent=self)
-        self.vad_manager = _create_vad_manager(self)
 
         self._build_toolbar()
         self._build_central_ui()
@@ -109,16 +79,6 @@ class MainWindow(QMainWindow):
         self.act_add_folder = QAction("添加文件夹", self)
         self.act_add_folder.setToolTip("递归扫描文件夹内的音频文件")
         toolbar.addAction(self.act_add_folder)
-
-        toolbar.addSeparator()
-
-        self.act_vad_scan = QAction("检测未定曲目 (VAD)", self)
-        self.act_vad_scan.setToolTip("使用本地 Silero VAD 对未定区曲目进行人声占比检测")
-        toolbar.addAction(self.act_vad_scan)
-
-        self.act_auto_classify = QAction("按阈值自动归类", self)
-        self.act_auto_classify.setToolTip("根据设置中的双阈值将已检测完的未定曲目自动移入 Vocal / 非 Vocal")
-        toolbar.addAction(self.act_auto_classify)
 
         toolbar.addSeparator()
 
@@ -152,7 +112,7 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(spacer)
 
         self.act_settings = QAction("设置", self)
-        self.act_settings.setToolTip("打开参数与 ffmpeg 路径设置")
+        self.act_settings.setToolTip("打开应用设置")
         toolbar.addAction(self.act_settings)
 
     def _build_central_ui(self) -> None:
@@ -169,22 +129,16 @@ class MainWindow(QMainWindow):
         self.unclassified_pane = BucketPane(
             BucketType.UNCLASSIFIED,
             "未定 (Unclassified)",
-            vocal_threshold=self.settings.vad_vocal_threshold,
-            instrumental_threshold=self.settings.vad_instrumental_threshold,
             parent=central,
         )
         self.vocal_pane = BucketPane(
             BucketType.VOCAL,
             "Vocal",
-            vocal_threshold=self.settings.vad_vocal_threshold,
-            instrumental_threshold=self.settings.vad_instrumental_threshold,
             parent=central,
         )
         self.instrumental_pane = BucketPane(
             BucketType.INSTRUMENTAL,
             "非 Vocal (Instrumental)",
-            vocal_threshold=self.settings.vad_vocal_threshold,
-            instrumental_threshold=self.settings.vad_instrumental_threshold,
             parent=central,
         )
 
@@ -227,8 +181,6 @@ class MainWindow(QMainWindow):
         # Toolbar actions
         self.act_add_files.triggered.connect(self._on_add_files)
         self.act_add_folder.triggered.connect(self._on_add_folder)
-        self.act_vad_scan.triggered.connect(self._on_vad_scan_toggled)
-        self.act_auto_classify.triggered.connect(self.apply_thresholds)
         self.act_save.triggered.connect(lambda: self.save_tracks())
         self.act_remove_selected.triggered.connect(self._on_remove_selected_from_focused)
         self.act_clear_all.triggered.connect(self.clear_all_tracks)
@@ -247,15 +199,6 @@ class MainWindow(QMainWindow):
         self.import_manager.progress_message.connect(self._set_status_message)
         self.import_manager.import_finished.connect(self._on_import_finished)
 
-        # VAD worker (Phase 4)
-        if self.vad_manager is not None:
-            self.vad_manager.track_started.connect(self._on_vad_track_started)
-            self.vad_manager.track_result_ready.connect(self._on_vad_result_ready)
-            self.vad_manager.track_finished.connect(self._on_vad_track_finished)
-            self.vad_manager.track_failed.connect(self._on_vad_track_failed)
-            self.vad_manager.progress_changed.connect(self._on_vad_progress_changed)
-            self.vad_manager.scan_finished.connect(self._on_vad_scan_finished)
-
         # Bucket panes
         for pane in self._panes.values():
             pane.play_requested.connect(self.play_track)
@@ -264,7 +207,6 @@ class MainWindow(QMainWindow):
             )
             pane.tracks_dropped_paths.connect(self._on_tracks_dropped_paths)
             pane.files_dropped.connect(self.import_paths)
-            pane.vad_selected_requested.connect(self._start_vad_for_tracks)
             pane.save_selected_requested.connect(lambda tracks: self.save_tracks(tracks))
             pane.remove_selected_requested.connect(self.remove_tracks)
 
@@ -370,45 +312,6 @@ class MainWindow(QMainWindow):
         if cmd.has_changes:
             self.undo_stack.push(cmd)
 
-    def apply_thresholds(self) -> int:
-        entries: list[TrackMoveEntry] = []
-        vocal_th = self.settings.vad_vocal_threshold
-        inst_th = self.settings.vad_instrumental_threshold
-
-        for track in self._panes[BucketType.UNCLASSIFIED].model.tracks():
-            if track.vad_status != "done" or track.vad_score is None:
-                continue
-            target_bucket: Optional[BucketType] = None
-            if track.vad_score >= vocal_th:
-                target_bucket = BucketType.VOCAL
-            elif track.vad_score <= inst_th:
-                target_bucket = BucketType.INSTRUMENTAL
-
-            if target_bucket is not None:
-                entries.append(
-                    TrackMoveEntry(
-                        track=track,
-                        old_bucket=track.current_bucket,
-                        old_source=track.source,
-                        old_save_error=track.save_error,
-                        new_bucket=target_bucket,
-                        new_source=TagSource.VAD_AUTO,
-                    )
-                )
-
-        if not entries:
-            self._set_status_message("未定区没有符合高低阈值的曲目（灰区曲目保持在未定区）")
-            return 0
-
-        cmd = MoveTracksCommand(
-            entries=entries,
-            on_buckets_changed=self._rebuild_bucket_models,
-            description=f"按阈值自动归类 ({len(entries)})",
-        )
-        self.undo_stack.push(cmd)
-        self._set_status_message(f"已按阈值自动归类 {len(entries)} 首曲目（可 Ctrl+Z 撤销）")
-        return len(entries)
-
     def remove_tracks(self, tracks: Sequence[TrackItem]) -> None:
         unique_tracks = [
             t for t in tracks if t.file_path.resolve() in self._tracks_by_path
@@ -513,11 +416,6 @@ class MainWindow(QMainWindow):
             return False
         self.settings = dialog.result_settings()
         self.settings.save(self._settings_store)
-        for pane in self._panes.values():
-            pane.model.set_vad_thresholds(
-                self.settings.vad_vocal_threshold,
-                self.settings.vad_instrumental_threshold,
-            )
         self._refresh_counts_and_actions()
         self._set_status_message("设置已保存")
         return True
@@ -570,21 +468,7 @@ class MainWindow(QMainWindow):
 
         self.act_save.setText(f"保存已修改 ({dirty_count})")
         self.act_save.setEnabled(dirty_count > 0)
-
-        has_vad_done = any(
-            t.vad_status == "done" and t.vad_score is not None
-            for t in self._panes[BucketType.UNCLASSIFIED].model.tracks()
-        )
-        self.act_auto_classify.setEnabled(has_vad_done)
         self.act_clear_all.setEnabled(total_count > 0)
-
-        vad_running = self.vad_manager is not None and self.vad_manager.is_running()
-        if vad_running:
-            self.act_vad_scan.setText("停止检测")
-            self.act_vad_scan.setEnabled(True)
-        else:
-            self.act_vad_scan.setText("检测未定曲目 (VAD)")
-            self.act_vad_scan.setEnabled(unclass_count > 0)
 
         self._refresh_selection_actions()
 
@@ -686,132 +570,6 @@ class MainWindow(QMainWindow):
     def _on_volume_changed_by_user(self, vol: float) -> None:
         self.settings.playback_volume = round(max(0.0, min(1.0, vol)), 4)
 
-    # --- VAD Scan Integration ---
-
-    def _on_vad_scan_toggled(self) -> None:
-        if self.vad_manager is not None and self.vad_manager.is_running():
-            self.vad_manager.cancel()
-            self._set_status_message("正在停止 VAD 检测...")
-            return
-
-        unclassified = self._panes[BucketType.UNCLASSIFIED].model.tracks()
-        if not unclassified:
-            self._set_status_message("未定区没有待检测曲目")
-            return
-
-        pending = [t for t in unclassified if t.vad_status in ("idle", "error")]
-        targets = pending if pending else unclassified
-        self._start_vad_for_tracks(targets)
-
-    def _start_vad_for_tracks(self, tracks: Sequence[TrackItem]) -> None:
-        if not tracks:
-            return
-        if self.vad_manager is None:
-            QMessageBox.information(
-                self,
-                "VAD 模块不可用",
-                "VAD 检测引擎尚未就绪，无法启动检测。",
-            )
-            return
-        if self.vad_manager.is_running():
-            self._set_status_message("已有 VAD 检测任务正在运行")
-            return
-
-        ffmpeg_exe = _resolve_ffmpeg_path(self.settings.ffmpeg_path)
-        if not ffmpeg_exe:
-            reply = QMessageBox.warning(
-                self,
-                "未找到 ffmpeg",
-                "运行 VAD 人声检测需要系统安装 ffmpeg 或在设置中指定其路径。\n\n是否现在打开设置？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if reply == QMessageBox.StandardButton.Yes:
-                self.open_settings_dialog()
-            return
-
-        current_player_path = self.player.current_path()
-        target_list = list(tracks)
-        for track in target_list:
-            track.vad_status = "queued"
-            track.vad_error = None
-            track.vad_speech_segments = []
-            track.vad_sampled_windows = []
-            self._panes[track.current_bucket].model.notify_track_updated(track.file_path)
-            if current_player_path is not None and track.file_path.resolve() == current_player_path:
-                self.player_bar.refresh_vad_markers()
-
-        self._progress_bar.setRange(0, len(target_list))
-        self._progress_bar.setValue(0)
-        self._progress_bar.show()
-        self._set_status_message(f"正在检测 0 / {len(target_list)} 首曲目...")
-
-        self.vad_manager.start_scan(
-            tracks=target_list,
-            ffmpeg_exe=ffmpeg_exe,
-            max_workers=self.settings.vad_workers,
-        )
-        self._refresh_counts_and_actions()
-
-    def _on_vad_track_started(self, file_path: Path) -> None:
-        track = self._tracks_by_path.get(file_path.resolve())
-        if track is None:
-            return
-        track.vad_status = "running"
-        self._panes[track.current_bucket].model.notify_track_updated(file_path)
-
-    def _on_vad_result_ready(self, file_path: Path, result: Any) -> None:
-        resolved = Path(file_path).resolve()
-        track = self._tracks_by_path.get(resolved)
-        if track is None:
-            return
-        track.vad_speech_segments = list(getattr(result, "speech_segments", []) or [])
-        track.vad_sampled_windows = list(getattr(result, "sampled_windows", []) or [])
-
-        current_player_path = self.player.current_path()
-        if current_player_path is not None and current_player_path == resolved:
-            self.player_bar.refresh_vad_markers()
-
-    def _on_vad_track_finished(
-        self, file_path: Path, vad_score: float, max_speech_sec: float
-    ) -> None:
-        track = self._tracks_by_path.get(file_path.resolve())
-        if track is None:
-            return
-        track.vad_score = vad_score
-        track.vad_max_speech_sec = max_speech_sec
-        track.vad_status = "done"
-        track.vad_error = None
-        self._panes[track.current_bucket].model.notify_track_updated(file_path)
-        self._refresh_counts_and_actions()
-
-    def _on_vad_track_failed(self, file_path: Path, error_message: str) -> None:
-        track = self._tracks_by_path.get(file_path.resolve())
-        if track is None:
-            return
-        track.vad_status = "error"
-        track.vad_error = error_message
-        self._panes[track.current_bucket].model.notify_track_updated(file_path)
-
-    def _on_vad_progress_changed(self, completed: int, total: int) -> None:
-        self._progress_bar.setRange(0, max(1, total))
-        self._progress_bar.setValue(completed)
-        self._set_status_message(f"正在检测 {completed} / {total} 首曲目...")
-
-    def _on_vad_scan_finished(self, cancelled: bool) -> None:
-        for track in self._tracks_by_path.values():
-            if track.vad_status in ("queued", "running"):
-                track.vad_status = "idle"
-                self._panes[track.current_bucket].model.notify_track_updated(
-                    track.file_path
-                )
-
-        self._progress_bar.hide()
-        self._refresh_counts_and_actions()
-        if cancelled:
-            self._set_status_message("VAD 检测已取消")
-        else:
-            self._set_status_message("VAD 检测完成，可点击「按阈值自动归类」或人工试听判断")
-
     # --- Drag & Drop on Window ---
 
     def dragEnterEvent(self, event) -> None:
@@ -869,8 +627,6 @@ class MainWindow(QMainWindow):
                 return
 
         self.import_manager.cancel()
-        if self.vad_manager is not None and self.vad_manager.is_running():
-            self.vad_manager.cancel()
         self.player.unload()
 
         self.settings.save(self._settings_store)

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QSlider,
     QStyle,
     QStyleOptionSlider,
-    QStylePainter,
     QWidget,
 )
 
@@ -82,12 +81,9 @@ class ElidedLabel(QLabel):
 
 
 class SeekSlider(QSlider):
-    """Horizontal seek slider supporting click-to-seek and VAD segment overlays."""
+    """Horizontal seek slider supporting click-to-seek and drag-to-seek."""
 
     seek_requested = Signal(int)
-
-    _SAMPLED_WINDOW_COLOR = QColor(100, 149, 237, 55)
-    _SPEECH_SEGMENT_COLOR = QColor(245, 130, 32, 185)
 
     def __init__(
         self,
@@ -96,34 +92,6 @@ class SeekSlider(QSlider):
     ) -> None:
         super().__init__(orientation, parent)
         self._is_dragging = False
-        self._duration_sec = 0.0
-        self._speech_segments: list[tuple[float, float]] = []
-        self._sampled_windows: list[tuple[float, float]] = []
-
-    @property
-    def speech_segments(self) -> list[tuple[float, float]]:
-        return list(self._speech_segments)
-
-    @property
-    def sampled_windows(self) -> list[tuple[float, float]]:
-        return list(self._sampled_windows)
-
-    def set_vad_markers(
-        self,
-        duration_sec: float,
-        speech_segments: list[tuple[float, float]],
-        sampled_windows: list[tuple[float, float]],
-    ) -> None:
-        self._duration_sec = max(0.0, float(duration_sec))
-        self._speech_segments = [(float(s), float(e)) for s, e in speech_segments]
-        self._sampled_windows = [(float(s), float(e)) for s, e in sampled_windows]
-        self.update()
-
-    def clear_vad_markers(self) -> None:
-        self._duration_sec = 0.0
-        self._speech_segments = []
-        self._sampled_windows = []
-        self.update()
 
     def _value_for_x(self, pos_x: float) -> int:
         minimum = self.minimum()
@@ -183,66 +151,6 @@ class SeekSlider(QSlider):
             return
         super().mouseReleaseEvent(event)
 
-    def _draw_intervals(
-        self,
-        painter: QStylePainter,
-        groove: QRect,
-        intervals: list[tuple[float, float]],
-        color: QColor,
-        min_width: int,
-    ) -> None:
-        if not intervals or self._duration_sec <= 0.0 or groove.width() <= 0:
-            return
-        band_y = groove.top() + 1 if groove.height() >= 5 else groove.top()
-        band_h = groove.height() - 2 if groove.height() >= 5 else groove.height()
-        if band_h <= 0:
-            return
-
-        groove_left = groove.left()
-        groove_width = groove.width()
-        for start_sec, end_sec in intervals:
-            s = max(0.0, min(self._duration_sec, start_sec))
-            e = max(0.0, min(self._duration_sec, end_sec))
-            if e <= s:
-                continue
-            x1 = groove_left + int(round((s / self._duration_sec) * groove_width))
-            x2 = groove_left + int(round((e / self._duration_sec) * groove_width))
-            width = max(min_width, x2 - x1)
-            if x1 >= groove_left + groove_width:
-                x1 = groove_left + groove_width - width
-            painter.fillRect(QRect(x1, band_y, width, band_h), color)
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        opt = QStyleOptionSlider()
-        self.initStyleOption(opt)
-
-        painter = QStylePainter(self)
-        opt.subControls = QStyle.SubControl.SC_SliderGroove
-        if self.tickPosition() != QSlider.TickPosition.NoTicks:
-            opt.subControls |= QStyle.SubControl.SC_SliderTickmarks
-        painter.drawComplexControl(QStyle.ComplexControl.CC_Slider, opt)
-
-        groove = self.style().subControlRect(
-            QStyle.ComplexControl.CC_Slider,
-            opt,
-            QStyle.SubControl.SC_SliderGroove,
-            self,
-        )
-        if self._duration_sec > 0.0 and groove.width() > 0:
-            painter.save()
-            painter.setClipRect(groove)
-            painter.setPen(Qt.PenStyle.NoPen)
-            self._draw_intervals(
-                painter, groove, self._sampled_windows, self._SAMPLED_WINDOW_COLOR, min_width=1
-            )
-            self._draw_intervals(
-                painter, groove, self._speech_segments, self._SPEECH_SEGMENT_COLOR, min_width=2
-            )
-            painter.restore()
-
-        opt.subControls = QStyle.SubControl.SC_SliderHandle
-        painter.drawComplexControl(QStyle.ComplexControl.CC_Slider, opt)
-
 
 class PlayerBar(QWidget):
     """Compact single-row playback control bar docked below the toolbar."""
@@ -292,6 +200,7 @@ class PlayerBar(QWidget):
         self._seek_slider = SeekSlider(Qt.Orientation.Horizontal, self)
         self._seek_slider.setRange(0, 0)
         self._seek_slider.setTracking(True)
+        self._seek_slider.setToolTip("点击进度条任意位置跳转")
         self._seek_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         layout.addWidget(self._seek_slider, stretch=3)
 
@@ -348,29 +257,6 @@ class PlayerBar(QWidget):
         self._volume_slider.blockSignals(False)
         self._on_muted_changed(self._player.is_muted())
         self._on_playback_state_changed(self._player.is_playing())
-        self.refresh_vad_markers()
-
-    def refresh_vad_markers(self) -> None:
-        track = self._player.current_track()
-        if track is not None and (track.vad_speech_segments or track.vad_sampled_windows):
-            duration_sec = (
-                float(track.duration_sec)
-                if track.duration_sec > 0
-                else self._duration_ms / 1000.0
-            )
-            if duration_sec > 0:
-                self._seek_slider.set_vad_markers(
-                    duration_sec=duration_sec,
-                    speech_segments=track.vad_speech_segments,
-                    sampled_windows=track.vad_sampled_windows,
-                )
-                self._seek_slider.setToolTip(
-                    "点击进度条任意位置跳转 ｜ 橙色区间为 VAD 检出高人声段"
-                )
-                return
-
-        self._seek_slider.clear_vad_markers()
-        self._seek_slider.setToolTip("点击进度条任意位置跳转")
 
     def _on_play_pause_clicked(self) -> None:
         if not self._player.has_loaded_media():
@@ -432,7 +318,6 @@ class PlayerBar(QWidget):
             self._duration_ms = 0
             self._seek_slider.setRange(0, 0)
             self._time_label.setText("00:00 / 00:00")
-            self.refresh_vad_markers()
             return
 
         title = track.display_title
@@ -445,7 +330,6 @@ class PlayerBar(QWidget):
         self._duration_ms = est_ms
         self._seek_slider.setRange(0, est_ms)
         self._time_label.setText(f"00:00 / {_format_ms(est_ms)}")
-        self.refresh_vad_markers()
 
     def _on_duration_changed(self, duration_ms: int) -> None:
         if duration_ms > 0:
@@ -453,7 +337,6 @@ class PlayerBar(QWidget):
             self._seek_slider.setRange(0, duration_ms)
             current = self._seek_slider.value() if self._is_seeking else self._player.position_ms()
             self._time_label.setText(f"{_format_ms(current)} / {_format_ms(duration_ms)}")
-            self.refresh_vad_markers()
 
     def _on_position_changed(self, pos_ms: int) -> None:
         if self._is_seeking:

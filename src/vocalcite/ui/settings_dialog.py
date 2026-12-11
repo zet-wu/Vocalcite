@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import shutil
 from dataclasses import replace
 from typing import Optional
 
@@ -10,15 +8,11 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
-    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -27,29 +21,8 @@ from PySide6.QtWidgets import (
 from vocalcite.models.settings import AppSettings
 
 
-def check_ffmpeg_availability(configured_path: str = "") -> tuple[bool, str]:
-    """Check ffmpeg availability via Phase 4 audio_decoder with safe PATH fallback."""
-    try:
-        from vocalcite.services.audio_decoder import is_ffmpeg_available
-
-        return is_ffmpeg_available(configured_path)
-    except ImportError:
-        cleaned = configured_path.strip()
-        if cleaned:
-            found = shutil.which(cleaned)
-            if found:
-                return True, found
-            if os.path.isfile(cleaned):
-                return True, os.path.abspath(cleaned)
-            return False, f"未找到指定的 ffmpeg: {cleaned}"
-        found = shutil.which("ffmpeg")
-        if found:
-            return True, found
-        return False, "未在系统 PATH 中找到 ffmpeg"
-
-
 class SettingsDialog(QDialog):
-    """Application settings dialog (Section 7.5)."""
+    """Application settings dialog."""
 
     def __init__(
         self,
@@ -59,11 +32,10 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._original_settings = replace(settings)
         self.setWindowTitle("设置")
-        self.setMinimumWidth(540)
+        self.setMinimumWidth(500)
 
         self._build_ui()
         self._load_from_settings(self._original_settings)
-        self._check_ffmpeg_status()
 
     def _build_ui(self) -> None:
         root_layout = QVBoxLayout(self)
@@ -79,54 +51,7 @@ class SettingsDialog(QDialog):
         import_layout.addWidget(self.zxx_checkbox)
         root_layout.addWidget(import_group)
 
-        # Group 2: VAD Detection & Thresholds
-        vad_group = QGroupBox("VAD 检测与阈值", self)
-        vad_form = QFormLayout(vad_group)
-        vad_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
-        ffmpeg_row = QWidget(vad_group)
-        ffmpeg_row_layout = QHBoxLayout(ffmpeg_row)
-        ffmpeg_row_layout.setContentsMargins(0, 0, 0, 0)
-        ffmpeg_row_layout.setSpacing(6)
-
-        self.ffmpeg_edit = QLineEdit(ffmpeg_row)
-        self.ffmpeg_edit.setPlaceholderText("留空则自动从系统 PATH 查找 ffmpeg")
-        ffmpeg_row_layout.addWidget(self.ffmpeg_edit, stretch=1)
-
-        self.browse_ffmpeg_btn = QPushButton("浏览...", ffmpeg_row)
-        self.browse_ffmpeg_btn.clicked.connect(self._on_browse_ffmpeg)
-        ffmpeg_row_layout.addWidget(self.browse_ffmpeg_btn)
-
-        self.check_ffmpeg_btn = QPushButton("检测可用性", ffmpeg_row)
-        self.check_ffmpeg_btn.clicked.connect(self._check_ffmpeg_status)
-        ffmpeg_row_layout.addWidget(self.check_ffmpeg_btn)
-
-        vad_form.addRow("ffmpeg 路径：", ffmpeg_row)
-
-        self.ffmpeg_status_label = QLabel("", vad_group)
-        self.ffmpeg_status_label.setWordWrap(True)
-        vad_form.addRow("", self.ffmpeg_status_label)
-
-        self.vocal_threshold_spin = QDoubleSpinBox(vad_group)
-        self.vocal_threshold_spin.setRange(0.05, 0.95)
-        self.vocal_threshold_spin.setSingleStep(0.05)
-        self.vocal_threshold_spin.setDecimals(2)
-        vad_form.addRow("Vocal 判定下限（≥）：", self.vocal_threshold_spin)
-
-        self.instrumental_threshold_spin = QDoubleSpinBox(vad_group)
-        self.instrumental_threshold_spin.setRange(0.00, 0.50)
-        self.instrumental_threshold_spin.setSingleStep(0.05)
-        self.instrumental_threshold_spin.setDecimals(2)
-        vad_form.addRow("非 Vocal 判定上限（≤）：", self.instrumental_threshold_spin)
-
-        cpu_max = max(1, os.cpu_count() or 1)
-        self.workers_spin = QSpinBox(vad_group)
-        self.workers_spin.setRange(1, cpu_max)
-        vad_form.addRow("并发线程数：", self.workers_spin)
-
-        root_layout.addWidget(vad_group)
-
-        # Group 3: Player Settings
+        # Group 2: Player Settings
         player_group = QGroupBox("播放器设置", self)
         player_form = QFormLayout(player_group)
 
@@ -180,10 +105,6 @@ class SettingsDialog(QDialog):
 
     def _load_from_settings(self, settings: AppSettings) -> None:
         self.zxx_checkbox.setChecked(settings.auto_classify_zxx_as_instrumental)
-        self.ffmpeg_edit.setText(settings.ffmpeg_path)
-        self.vocal_threshold_spin.setValue(settings.vad_vocal_threshold)
-        self.instrumental_threshold_spin.setValue(settings.vad_instrumental_threshold)
-        self.workers_spin.setValue(min(settings.vad_workers, self.workers_spin.maximum()))
         mode_idx = self.start_mode_combo.findData(settings.playback_start_mode)
         self.start_mode_combo.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
         self.start_pos_spin.setValue(settings.playback_start_position_sec)
@@ -195,44 +116,12 @@ class SettingsDialog(QDialog):
         self.start_pos_spin.setVisible(not is_percent)
         self.start_percent_spin.setVisible(is_percent)
 
-    def _on_browse_ffmpeg(self) -> None:
-        file_filter = "可执行文件 (*.exe);;所有文件 (*)" if os.name == "nt" else "所有文件 (*)"
-        selected, _ = QFileDialog.getOpenFileName(
-            self,
-            "选择 ffmpeg 可执行文件",
-            self.ffmpeg_edit.text().strip(),
-            file_filter,
-        )
-        if selected:
-            self.ffmpeg_edit.setText(selected)
-            self._check_ffmpeg_status()
-
-    def _check_ffmpeg_status(self) -> None:
-        ok, detail = check_ffmpeg_availability(self.ffmpeg_edit.text().strip())
-        if ok:
-            self.ffmpeg_status_label.setText(f"可用：{detail}")
-            self.ffmpeg_status_label.setStyleSheet("color: #188038;")
-        else:
-            self.ffmpeg_status_label.setText(f"不可用：{detail}")
-            self.ffmpeg_status_label.setStyleSheet("color: #d93025;")
-
     def validate_inputs(self) -> tuple[bool, str]:
-        vocal_th = round(self.vocal_threshold_spin.value(), 4)
-        inst_th = round(self.instrumental_threshold_spin.value(), 4)
-        if inst_th >= vocal_th:
-            return (
-                False,
-                f"「非 Vocal 判定上限」({inst_th:.2f}) 必须严格小于「Vocal 判定下限」({vocal_th:.2f})。",
-            )
         return True, ""
 
     def result_settings(self) -> AppSettings:
         return AppSettings(
-            ffmpeg_path=self.ffmpeg_edit.text().strip(),
             auto_classify_zxx_as_instrumental=self.zxx_checkbox.isChecked(),
-            vad_vocal_threshold=round(self.vocal_threshold_spin.value(), 4),
-            vad_instrumental_threshold=round(self.instrumental_threshold_spin.value(), 4),
-            vad_workers=int(self.workers_spin.value()),
             playback_start_mode=str(self.start_mode_combo.currentData() or "seconds"),
             playback_start_position_sec=int(self.start_pos_spin.value()),
             playback_start_percent=int(self.start_percent_spin.value()),
