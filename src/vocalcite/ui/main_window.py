@@ -152,7 +152,7 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(spacer)
 
         self.act_settings = QAction("设置", self)
-        self.act_settings.setToolTip("打开参数与 ffmpeg 路径设置")
+        self.act_settings.setToolTip("打开参数与音频解码器设置")
         toolbar.addAction(self.act_settings)
 
     def _build_central_ui(self) -> None:
@@ -718,11 +718,19 @@ class MainWindow(QMainWindow):
             return
 
         ffmpeg_exe = _resolve_ffmpeg_path(self.settings.ffmpeg_path)
-        if not ffmpeg_exe:
+        try:
+            from vocalcite.services.audio_decoder import is_audio_decoder_available
+
+            decoder_ok, decoder_detail = is_audio_decoder_available(self.settings.ffmpeg_path)
+        except ImportError:
+            decoder_ok = bool(ffmpeg_exe)
+            decoder_detail = "未找到可用的音频解码器"
+
+        if not decoder_ok:
             reply = QMessageBox.warning(
                 self,
-                "未找到 ffmpeg",
-                "运行 VAD 人声检测需要系统安装 ffmpeg 或在设置中指定其路径。\n\n是否现在打开设置？",
+                "音频解码器不可用",
+                f"无法启动 VAD 人声检测：{decoder_detail}\n\n是否现在打开设置？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if reply == QMessageBox.StandardButton.Yes:

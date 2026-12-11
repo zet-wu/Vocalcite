@@ -496,3 +496,93 @@ class TestVadScanManager:
 
         assert scan_done == [True]
         assert manager.is_running() is False
+
+
+class TestQtDecoderPriorityAndFallback:
+    def test_qt_decoder_is_preferred_over_ffmpeg(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vocalcite.services import audio_decoder
+
+        wav_path = tmp_path / "sample.wav"
+        wav_path.write_bytes(b"dummy")
+        expected = [(0.0, np.ones(1600, dtype=np.float32))]
+
+        monkeypatch.setattr(audio_decoder, "is_qt_decoder_available", lambda: True)
+        monkeypatch.setattr(
+            audio_decoder,
+            "_decode_with_qt",
+            lambda _path, _dur, _cancel=None: expected,
+        )
+        monkeypatch.setattr(
+            audio_decoder,
+            "_decode_with_ffmpeg",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("ffmpeg fallback should not be called when Qt succeeds")
+            ),
+        )
+
+        result = decode_audio_segments_for_vad(wav_path, duration_sec=2.0, ffmpeg_exe="ffmpeg")
+        assert len(result) == 1
+        assert result[0][0] == 0.0
+        assert np.array_equal(result[0][1], expected[0][1])
+
+    def test_falls_back_to_ffmpeg_when_qt_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vocalcite.services import audio_decoder
+
+        wav_path = tmp_path / "fallback.wav"
+        wav_path.write_bytes(b"dummy")
+        expected = [(0.0, np.zeros(800, dtype=np.float32))]
+
+        monkeypatch.setattr(audio_decoder, "is_qt_decoder_available", lambda: True)
+        monkeypatch.setattr(
+            audio_decoder,
+            "_decode_with_qt",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("qt decode error")),
+        )
+        monkeypatch.setattr(
+            audio_decoder,
+            "_decode_with_ffmpeg",
+            lambda *_args, **_kwargs: expected,
+        )
+
+        result = decode_audio_segments_for_vad(wav_path, duration_sec=2.0, ffmpeg_exe="ffmpeg")
+        assert result == expected
+
+    def test_qt_cancel_does_not_fallback_to_ffmpeg(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vocalcite.services import audio_decoder
+
+        wav_path = tmp_path / "cancel.wav"
+        wav_path.write_bytes(b"dummy")
+
+        monkeypatch.setattr(audio_decoder, "is_qt_decoder_available", lambda: True)
+        monkeypatch.setattr(
+            audio_decoder,
+            "_decode_with_qt",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(VadCancelledError("cancelled")),
+        )
+        monkeypatch.setattr(
+            audio_decoder,
+            "_decode_with_ffmpeg",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("ffmpeg fallback must not run after cancellation")
+            ),
+        )
+
+        with pytest.raises(VadCancelledError):
+            decode_audio_segments_for_vad(wav_path, duration_sec=2.0, ffmpeg_exe="ffmpeg")
+
+    def test_is_audio_decoder_available_reports_qt_without_ffmpeg(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from vocalcite.services import audio_decoder
+
+        monkeypatch.setattr(audio_decoder, "is_qt_decoder_available", lambda: True)
+        monkeypatch.setattr(audio_decoder, "resolve_ffmpeg", lambda _cfg="": None)
+        ok, detail = audio_decoder.is_audio_decoder_available("")
+        assert ok is True
+        assert "QtMultimedia" in detail

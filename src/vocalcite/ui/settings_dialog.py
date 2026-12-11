@@ -28,11 +28,11 @@ from vocalcite.models.settings import AppSettings
 
 
 def check_ffmpeg_availability(configured_path: str = "") -> tuple[bool, str]:
-    """Check ffmpeg availability via Phase 4 audio_decoder with safe PATH fallback."""
+    """Check audio decoder availability (Qt QAudioDecoder first, external ffmpeg fallback)."""
     try:
-        from vocalcite.services.audio_decoder import is_ffmpeg_available
+        from vocalcite.services.audio_decoder import is_audio_decoder_available
 
-        return is_ffmpeg_available(configured_path)
+        return is_audio_decoder_available(configured_path)
     except ImportError:
         cleaned = configured_path.strip()
         if cleaned:
@@ -90,7 +90,7 @@ class SettingsDialog(QDialog):
         ffmpeg_row_layout.setSpacing(6)
 
         self.ffmpeg_edit = QLineEdit(ffmpeg_row)
-        self.ffmpeg_edit.setPlaceholderText("留空则自动从系统 PATH 查找 ffmpeg")
+        self.ffmpeg_edit.setPlaceholderText("留空则默认使用内置 Qt 解码器（可选填外部 ffmpeg 作为回退）")
         ffmpeg_row_layout.addWidget(self.ffmpeg_edit, stretch=1)
 
         self.browse_ffmpeg_btn = QPushButton("浏览...", ffmpeg_row)
@@ -101,7 +101,7 @@ class SettingsDialog(QDialog):
         self.check_ffmpeg_btn.clicked.connect(self._check_ffmpeg_status)
         ffmpeg_row_layout.addWidget(self.check_ffmpeg_btn)
 
-        vad_form.addRow("ffmpeg 路径：", ffmpeg_row)
+        vad_form.addRow("外部 ffmpeg（可选回退）：", ffmpeg_row)
 
         self.ffmpeg_status_label = QLabel("", vad_group)
         self.ffmpeg_status_label.setWordWrap(True)

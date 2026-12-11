@@ -23,7 +23,7 @@ class _VadTask(QRunnable):
         run_id: int,
         file_path: Path,
         duration_sec: float,
-        ffmpeg_exe: str,
+        ffmpeg_exe: Optional[str],
         model_path: Path,
         cancel_event: threading.Event,
     ) -> None:
@@ -78,8 +78,8 @@ class VadScanManager(QObject):
     def start_scan(
         self,
         tracks: list[TrackItem],
-        ffmpeg_exe: str,
-        max_workers: int,
+        ffmpeg_exe: Optional[str] = None,
+        max_workers: int = 2,
         model_path: Optional[Path] = None,
     ) -> None:
         if not tracks:
@@ -139,7 +139,7 @@ class VadScanManager(QObject):
         run_id: int,
         file_path: Path,
         duration_sec: float,
-        ffmpeg_exe: str,
+        ffmpeg_exe: Optional[str],
         model_path: Path,
         cancel_event: threading.Event,
     ) -> None:
