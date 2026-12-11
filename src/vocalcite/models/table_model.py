@@ -29,7 +29,6 @@ COLUMN_HEADERS: tuple[str, ...] = (
     "专辑",
     "语言",
     "时长",
-    "VAD 得分",
     "来源",
 )
 
@@ -40,13 +39,11 @@ COL_ARTIST = 3
 COL_ALBUM = 4
 COL_LANGUAGE = 5
 COL_DURATION = 6
-COL_VAD_SCORE = 7
-COL_SOURCE = 8
+COL_SOURCE = 7
 
 _SOURCE_LABELS: dict[TagSource, str] = {
     TagSource.EXISTING_TAG: "原有标签",
     TagSource.LANGUAGE_ZXX: "语言 zxx",
-    TagSource.VAD_AUTO: "VAD 归类",
     TagSource.MANUAL: "手动",
     TagSource.NONE: "",
 }
@@ -54,10 +51,6 @@ _SOURCE_LABELS: dict[TagSource, str] = {
 _COLOR_DIRTY = QColor("#e37400")
 _COLOR_ERROR = QColor("#d93025")
 _COLOR_CLEAN = QColor("#9aa0a6")
-_COLOR_VAD_VOCAL = QColor("#1a73e8")
-_COLOR_VAD_INSTRUMENTAL = QColor("#188038")
-_COLOR_VAD_GRAY = QColor("#b06000")
-_COLOR_VAD_PENDING = QColor("#5f6368")
 
 
 def format_duration(seconds: float) -> str:
@@ -79,14 +72,10 @@ class BucketTableModel(QAbstractTableModel):
     def __init__(
         self,
         bucket_type: BucketType,
-        vocal_threshold: float = 0.25,
-        instrumental_threshold: float = 0.05,
         parent: Optional[Any] = None,
     ) -> None:
         super().__init__(parent)
         self.bucket_type = bucket_type
-        self._vocal_threshold = vocal_threshold
-        self._instrumental_threshold = instrumental_threshold
         self._tracks: list[TrackItem] = []
         self._row_by_path: dict[Path, int] = {}
 
@@ -100,18 +89,6 @@ class BucketTableModel(QAbstractTableModel):
 
     def row_for_path(self, file_path: Path) -> Optional[int]:
         return self._row_by_path.get(file_path.resolve())
-
-    def set_vad_thresholds(self, vocal_threshold: float, instrumental_threshold: float) -> None:
-        self._vocal_threshold = vocal_threshold
-        self._instrumental_threshold = instrumental_threshold
-        if self._tracks:
-            top_left = self.index(0, COL_VAD_SCORE)
-            bottom_right = self.index(len(self._tracks) - 1, COL_VAD_SCORE)
-            self.dataChanged.emit(
-                top_left,
-                bottom_right,
-                [Qt.ItemDataRole.ForegroundRole, Qt.ItemDataRole.DisplayRole],
-            )
 
     def set_tracks(self, tracks: list[TrackItem]) -> None:
         self.beginResetModel()
@@ -246,7 +223,7 @@ class BucketTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.TextAlignmentRole:
             if col == COL_STATUS:
                 return int(Qt.AlignmentFlag.AlignCenter)
-            if col in (COL_DURATION, COL_VAD_SCORE):
+            if col == COL_DURATION:
                 return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
@@ -271,16 +248,6 @@ class BucketTableModel(QAbstractTableModel):
             return track.language
         if col == COL_DURATION:
             return format_duration(track.duration_sec)
-        if col == COL_VAD_SCORE:
-            if track.vad_status == "queued":
-                return "排队中..."
-            if track.vad_status == "running":
-                return "检测中..."
-            if track.vad_status == "error":
-                return "失败"
-            if track.vad_status == "done" and track.vad_score is not None:
-                return f"{round(track.vad_score * 100)}%"
-            return ""
         if col == COL_SOURCE:
             return format_source(track.source)
         return None
@@ -304,16 +271,6 @@ class BucketTableModel(QAbstractTableModel):
             return track.language.casefold()
         if col == COL_DURATION:
             return float(track.duration_sec)
-        if col == COL_VAD_SCORE:
-            if track.vad_status == "done" and track.vad_score is not None:
-                return float(track.vad_score)
-            if track.vad_status == "running":
-                return -1.0
-            if track.vad_status == "queued":
-                return -2.0
-            if track.vad_status == "error":
-                return -3.0
-            return -4.0
         if col == COL_SOURCE:
             return format_source(track.source).casefold()
         return ""
@@ -327,18 +284,6 @@ class BucketTableModel(QAbstractTableModel):
             return "未修改"
         if col == COL_FILE_NAME:
             return str(track.file_path)
-        if col == COL_VAD_SCORE:
-            if track.vad_status == "error":
-                return f"VAD 检测失败: {track.vad_error or '未知错误'}"
-            if track.vad_status == "done" and track.vad_score is not None:
-                pct = round(track.vad_score * 100)
-                if track.vad_max_speech_sec is not None:
-                    return (
-                        f"人声占比: {track.vad_score:.2f} ({pct}%)\n"
-                        f"最长连续人声段: {track.vad_max_speech_sec:.1f}s"
-                    )
-                return f"人声占比: {track.vad_score:.2f} ({pct}%)"
-            return None
         val = self._display_data(track, col)
         return val if val else None
 
@@ -349,17 +294,6 @@ class BucketTableModel(QAbstractTableModel):
             if track.is_dirty:
                 return _COLOR_DIRTY
             return _COLOR_CLEAN
-        if col == COL_VAD_SCORE:
-            if track.vad_status == "error":
-                return _COLOR_ERROR
-            if track.vad_status in ("queued", "running"):
-                return _COLOR_VAD_PENDING
-            if track.vad_status == "done" and track.vad_score is not None:
-                if track.vad_score >= self._vocal_threshold:
-                    return _COLOR_VAD_VOCAL
-                if track.vad_score <= self._instrumental_threshold:
-                    return _COLOR_VAD_INSTRUMENTAL
-                return _COLOR_VAD_GRAY
         return None
 
     # --- Drag & Drop support ---

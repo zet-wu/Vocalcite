@@ -10,7 +10,6 @@ from vocalcite.models.track import (
     BucketType,
     TagSource,
     TrackItem,
-    apply_vad_thresholds,
     classify_initial_bucket,
     normalize_vocal_type,
 )
@@ -22,8 +21,6 @@ def _make_track(
     original_vocal_type: str | None = None,
     current_bucket: BucketType = BucketType.UNCLASSIFIED,
     source: TagSource = TagSource.NONE,
-    vad_score: float | None = None,
-    vad_status: str = "idle",
 ) -> TrackItem:
     return TrackItem(
         file_path=Path(f"E:/Music/{name}"),
@@ -32,8 +29,6 @@ def _make_track(
         original_vocal_type=original_vocal_type,
         current_bucket=current_bucket,
         source=source,
-        vad_score=vad_score,
-        vad_status=vad_status,
     )
 
 
@@ -152,94 +147,15 @@ class TestDirtyTransitions:
         assert track.is_dirty is False
 
 
-class TestApplyVadThresholds:
-    def test_threshold_classification_and_skips(self) -> None:
-        t_vocal_boundary = _make_track("v1.mp3", vad_score=0.25, vad_status="done")
-        t_vocal_high = _make_track("v2.mp3", vad_score=0.80, vad_status="done")
-        t_inst_boundary = _make_track("i1.mp3", vad_score=0.05, vad_status="done")
-        t_inst_zero = _make_track("i2.mp3", vad_score=0.00, vad_status="done")
-        t_gray = _make_track("g1.mp3", vad_score=0.15, vad_status="done")
-        t_running = _make_track("r1.mp3", vad_score=0.90, vad_status="running")
-        t_error = _make_track("e1.mp3", vad_score=0.00, vad_status="error")
-        t_none = _make_track("n1.mp3", vad_score=None, vad_status="done")
-        t_already_vocal = _make_track(
-            "av.mp3",
-            original_vocal_type="vocal",
-            current_bucket=BucketType.VOCAL,
-            source=TagSource.EXISTING_TAG,
-            vad_score=0.01,
-            vad_status="done",
-        )
-
-        moved = apply_vad_thresholds(
-            [
-                t_vocal_boundary,
-                t_vocal_high,
-                t_inst_boundary,
-                t_inst_zero,
-                t_gray,
-                t_running,
-                t_error,
-                t_none,
-                t_already_vocal,
-            ],
-            vocal_threshold=0.25,
-            instrumental_threshold=0.05,
-        )
-
-        assert moved[BucketType.VOCAL] == [t_vocal_boundary, t_vocal_high]
-        assert moved[BucketType.INSTRUMENTAL] == [t_inst_boundary, t_inst_zero]
-
-        for t in (t_vocal_boundary, t_vocal_high):
-            assert t.current_bucket == BucketType.VOCAL
-            assert t.source == TagSource.VAD_AUTO
-            assert t.is_dirty is True
-
-        for t in (t_inst_boundary, t_inst_zero):
-            assert t.current_bucket == BucketType.INSTRUMENTAL
-            assert t.source == TagSource.VAD_AUTO
-            assert t.is_dirty is True
-
-        assert t_gray.current_bucket == BucketType.UNCLASSIFIED
-        assert t_gray.source == TagSource.NONE
-        assert t_gray.is_dirty is False
-
-        assert t_running.current_bucket == BucketType.UNCLASSIFIED
-        assert t_error.current_bucket == BucketType.UNCLASSIFIED
-        assert t_none.current_bucket == BucketType.UNCLASSIFIED
-        assert t_already_vocal.current_bucket == BucketType.VOCAL
-        assert t_already_vocal.source == TagSource.EXISTING_TAG
-
-    def test_invalid_thresholds_raise(self) -> None:
-        with pytest.raises(ValueError):
-            apply_vad_thresholds([], vocal_threshold=0.20, instrumental_threshold=0.20)
-        with pytest.raises(ValueError):
-            apply_vad_thresholds([], vocal_threshold=0.10, instrumental_threshold=0.25)
-
-
 class TestAppSettings:
     def test_defaults_and_validation(self) -> None:
         settings = AppSettings()
-        assert settings.ffmpeg_path == ""
         assert settings.auto_classify_zxx_as_instrumental is True
-        assert settings.vad_vocal_threshold == 0.25
-        assert settings.vad_instrumental_threshold == 0.05
-        assert settings.vad_workers >= 1
         assert settings.playback_start_mode == "seconds"
         assert settings.playback_start_position_sec == 0
         assert settings.playback_start_percent == 0
         assert settings.playback_volume == 0.8
 
-        with pytest.raises(ValueError):
-            AppSettings(vad_vocal_threshold=0.2, vad_instrumental_threshold=0.2)
-        with pytest.raises(ValueError):
-            AppSettings(vad_vocal_threshold=0.2, vad_instrumental_threshold=0.3)
-        with pytest.raises(ValueError):
-            AppSettings(vad_vocal_threshold=0.99)
-        with pytest.raises(ValueError):
-            AppSettings(vad_instrumental_threshold=0.60)
-        with pytest.raises(ValueError):
-            AppSettings(vad_workers=0)
         with pytest.raises(ValueError):
             AppSettings(playback_start_mode="minutes")
         with pytest.raises(ValueError):
@@ -250,11 +166,7 @@ class TestAppSettings:
     def test_save_and_load_roundtrip(self, tmp_path: Path) -> None:
         ini_path = tmp_path / "settings.ini"
         original = AppSettings(
-            ffmpeg_path="C:/ffmpeg/bin/ffmpeg.exe",
             auto_classify_zxx_as_instrumental=False,
-            vad_vocal_threshold=0.40,
-            vad_instrumental_threshold=0.10,
-            vad_workers=2,
             playback_start_mode="percent",
             playback_start_position_sec=30,
             playback_start_percent=45,
